@@ -55,7 +55,8 @@ jobs:
         run: |
           XCODE=$(xcodebuild -version | head -1 | tr ' ' '-')
           HASH=${{ hashFiles(format('{0}/{1}', env.REPO_NAME, env.PREPARE_PATH)) }}
-          echo "key=gramphite-mac-release-$XCODE-$HASH" >> $GITHUB_OUTPUT
+          # v2: the v1 prune deleted generated wallet_engine.cpp.
+          echo "key=gramphite-mac-release-$XCODE-v2-$HASH" >> $GITHUB_OUTPUT
           echo "prefix=gramphite-mac-release-$XCODE-" >> $GITHUB_OUTPUT
 
       - name: Restore libraries.
@@ -67,6 +68,19 @@ jobs:
             ThirdParty
           key: ${{ steps.key.outputs.key }}
           restore-keys: ${{ steps.key.outputs.prefix }}
+
+      - name: Repair pruned Rust sources.
+        # An older prune dropped the generated wallet_engine.cpp and the
+        # tlottie / wallet-engine checkouts while keeping their stage keys,
+        # so prepare.py would skip them. Drop those stages to rebuild them.
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          if [ -d Libraries/cache_keys ] && [ ! -f Libraries/local/src/wallet_engine/wallet_engine.cpp ]; then
+            for STAGE in tlottie wallet-engine tdesktop_rust; do
+              rm -rf "Libraries/$STAGE" "Libraries/cache_keys/$STAGE"
+            done
+            echo "Rust stages will be rebuilt."
+          fi
 
       - name: Libraries.
         id: prepare
@@ -89,7 +103,10 @@ jobs:
         # Only once everything is built: a half-built library must keep its
         # sources so that the next run can finish it.
         if: steps.prepare.outputs.complete == 'true'
-        run: find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
+        # Keeps the generated wallet_engine.cpp (an app build input) and the
+        # tlottie / wallet-engine checkouts the tdesktop_rust stage compiles,
+        # except their cargo target trees. Same rule as upstream canary.yml.
+        run: find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name 'macos_toolchain.json' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' ')' ! -path '*/target/*' ')' -o -perm +111 ')' -type f ')' -o '(' -empty ! -path '*/tlottie/*' ! -path '*/wallet-engine/*' ')' ')' -delete
 
       - name: Save libraries.
         if: always() && steps.restore.outputs.cache-hit != 'true'
