@@ -829,7 +829,11 @@ void LocalFeatures::checkOnlineExpiry() {
 		}
 	}
 	if (next) {
-		_onlineTimer.callOnce((next - now) * 1000);
+		// (next - now) * 1000 overflows TimeId when an onlineTill value is
+		// more than ~24.8 days ahead, and a negative timeout fails an assert.
+		constexpr auto kMaxDelay = crl::time(86400) * 1000;
+		_onlineTimer.callOnce(
+			std::min(crl::time(next - now) * 1000, kMaxDelay));
 	}
 }
 
