@@ -7,17 +7,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/pinned_bar.h"
 
+#include "styles/palette.h"
 #include "base/platform/base_platform_info.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/platform/ui_platform_utility.h"
-
 #include "ui/chat/message_bar.h"
 #include "ui/effects/spoiler_mess.h"
-#include "ui/widgets/shadow.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/shadow.h"
 #include "ui/wrap/fade_wrap.h"
+
 #include "styles/style_chat_helpers.h"
-#include "styles/palette.h"
 
 #include <QtGui/QtEvents>
 

@@ -13,10 +13,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/emoji_config.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_dialogs.h"
-#include "styles/style_widgets.h" // style::IconButton
 #include "styles/style_info.h" // st::topBarCall
+#include "styles/style_widgets.h" // style::IconButton
 
 #include <QtCore/QMutex>
 #include <QtSvg/QSvgRenderer>
@@ -193,7 +194,7 @@ void PaintCurrencyInner(
 		int y,
 		int size,
 		const style::color &fg) {
-	auto svg = QSvgRenderer(Ui::Earn::CurrencySvgColored(fg->c));
+	auto svg = QSvgRenderer(Ui::Earn::CurrencySvgMono(fg->c));
 	const auto skip = size / 5;
 	svg.render(&p, QRect(x, y, size, size).marginsRemoved(
 		{ skip, skip, skip, skip }));
@@ -489,12 +490,6 @@ void EmptyUserpic::PaintHiddenAuthor(
 	PaintHiddenAuthorInner(p, x, y, size, fg);
 }
 
-QImage EmptyUserpic::GenerateHiddenAuthor(int size) {
-	return Generate(size, [&](QPainter &p) {
-		PaintHiddenAuthor(p, 0, 0, size, size);
-	});
-}
-
 void EmptyUserpic::PaintMyNotes(
 		QPainter &p,
 		int x,
@@ -528,12 +523,6 @@ void EmptyUserpic::PaintMyNotes(
 	PaintMyNotesInner(p, x, y, size, fg);
 }
 
-QImage EmptyUserpic::GenerateMyNotes(int size) {
-	return Generate(size, [&](QPainter &p) {
-		PaintMyNotes(p, 0, 0, size, size);
-	});
-}
-
 void EmptyUserpic::PaintCurrency(
 		QPainter &p,
 		int x,
@@ -565,12 +554,6 @@ void EmptyUserpic::PaintCurrency(
 	p.drawEllipse(x, y, size, size);
 
 	PaintCurrencyInner(p, x, y, size, fg);
-}
-
-QImage EmptyUserpic::GenerateCurrency(int size) {
-	return Generate(size, [&](QPainter &p) {
-		PaintCurrency(p, 0, 0, size, size);
-	});
 }
 
 std::pair<uint64, uint64> EmptyUserpic::uniqueKey() const {

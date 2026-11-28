@@ -300,6 +300,7 @@ void MessageCopyBatch::dispatch() {
 				voice ? voice->waveform : VoiceWaveform(),
 				document->duration(),
 				document->isVideoMessage(),
+				nullptr,
 				_action,
 				entry.caption);
 			++nextFile;
