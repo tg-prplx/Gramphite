@@ -180,11 +180,13 @@ jobs:
           ccache --zero-stats
 
           # Only Apple silicon: a universal build compiles everything twice.
+          # Set for Xcode alone, CMAKE_OSX_ARCHITECTURES adds -arch to the
+          # AutoMoc compiler calls, which then fail in Xcode's environment.
           cd $REPO_NAME/Telegram
           ./configure.sh \
             -D CMAKE_CONFIGURATION_TYPES=Release \
-            -D CMAKE_OSX_ARCHITECTURES=arm64 \
-            -D DESKTOP_APP_MAC_ARCH=arm64 \
+            -D CMAKE_XCODE_ATTRIBUTE_ARCHS=arm64 \
+            -D CMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO \
             -D CMAKE_XCODE_ATTRIBUTE_CC=$HOME/ccache-bin/clang \
             -D CMAKE_XCODE_ATTRIBUTE_CXX=$HOME/ccache-bin/clang++ \
             -D CMAKE_XCODE_ATTRIBUTE_LD="$(xcrun -f clang)" \
