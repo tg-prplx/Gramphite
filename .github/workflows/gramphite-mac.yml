@@ -139,7 +139,7 @@ jobs:
 
       - name: First set up.
         run: |
-          brew install ninja || true
+          brew install ccache ninja || true
           sudo mdutil -a -i off || true
           XCODE=$(ls -d /Applications/Xcode_2*.app | sort -V | tail -1)
           echo "Using $XCODE"
@@ -155,16 +155,54 @@ jobs:
           key: ${{ needs.libraries.outputs.cache-key }}
           fail-on-cache-miss: true
 
+      # Compiled objects of Telegram itself, so that a small change does not
+      # rebuild all of it. Saved even when the build fails half way.
+      - name: Restore compiler cache.
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: gramphite-ccache-arm64-${{ github.sha }}
+          restore-keys: gramphite-ccache-arm64-
+
       - name: Telegram Desktop build.
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 3G
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime,modules,clang_index_store,system_headers,ivfsoverlay
         run: |
+          # Xcode takes the compilers from build settings, not a launcher.
+          mkdir -p $HOME/ccache-bin
+          printf '#!/bin/bash\nexec ccache "%s" "$@"\n' "$(xcrun -f clang)" > $HOME/ccache-bin/clang
+          printf '#!/bin/bash\nexec ccache "%s" "$@"\n' "$(xcrun -f clang++)" > $HOME/ccache-bin/clang++
+          chmod +x $HOME/ccache-bin/clang $HOME/ccache-bin/clang++
+          ccache --zero-stats
+
+          # Only Apple silicon: a universal build compiles everything twice.
           cd $REPO_NAME/Telegram
           ./configure.sh \
             -D CMAKE_CONFIGURATION_TYPES=Release \
+            -D CMAKE_OSX_ARCHITECTURES=arm64 \
+            -D DESKTOP_APP_MAC_ARCH=arm64 \
+            -D CMAKE_XCODE_ATTRIBUTE_CC=$HOME/ccache-bin/clang \
+            -D CMAKE_XCODE_ATTRIBUTE_CXX=$HOME/ccache-bin/clang++ \
+            -D CMAKE_XCODE_ATTRIBUTE_LD="$(xcrun -f clang)" \
+            -D CMAKE_XCODE_ATTRIBUTE_LDPLUSPLUS="$(xcrun -f clang++)" \
+            -D CMAKE_XCODE_ATTRIBUTE_COMPILER_INDEX_STORE_ENABLE=NO \
             -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
             -D TDESKTOP_API_TEST=ON \
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON \
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
           cmake --build ../out --config Release --parallel
+          ccache --show-stats
+
+      - name: Save compiler cache.
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: gramphite-ccache-arm64-${{ github.sha }}-${{ github.run_attempt }}
 
       - name: Pack.
         run: |
