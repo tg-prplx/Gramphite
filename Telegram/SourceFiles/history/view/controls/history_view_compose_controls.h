@@ -393,6 +393,9 @@ private:
 	void refreshSendGiftToggle();
 	void updateControlsVisibility();
 	void updateControlsGeometry(QSize size);
+	void initNativeGlass();
+	void updateNativeGlass();
+	[[nodiscard]] QRect nativeGlassBarRect(int top, int height) const;
 	void updateAiButtonVisibility();
 	void updateAiButtonGeometry();
 	void initSendAsFileButton();
@@ -566,6 +569,8 @@ private:
 	rpl::event_stream<FullReplyTo> _jumpToItemRequests;
 
 	std::optional<Ui::RoundRect> _backgroundRect;
+	bool _nativeGlass = false;
+	bool _nativeGlassInited = false;
 
 	const std::shared_ptr<Ui::SendButton> _send;
 	rpl::event_stream<bool> _sendLockBadge;

@@ -417,7 +417,7 @@ void ListWidget::enumerateUserpics(Method method) {
 		if (view->displayFromPhoto()
 			|| (view->hasFromPhoto()
 				&& view->isAttachedToNext()
-				&& itembottom >= _visibleBottom)) {
+				&& itembottom >= _visibleBottom - _viewportBottomInset)) {
 			if (lowestAttachedItemTop < 0) {
 				lowestAttachedItemTop = itemtop + view->marginTop();
 			}
@@ -425,7 +425,7 @@ void ListWidget::enumerateUserpics(Method method) {
 			auto userpicMinBottomSkip = st::historyPaddingBottom + st::msgMargin.bottom();
 			auto userpicBottom = std::min(
 				itembottom - view->marginBottom(),
-				_visibleBottom - userpicMinBottomSkip);
+				_visibleBottom - _viewportBottomInset - userpicMinBottomSkip);
 
 			// Do not let the userpic go above the attached messages pack top line.
 			userpicBottom = std::max(
@@ -464,7 +464,8 @@ void ListWidget::enumerateDates(Method method) {
 
 		// Call method on a date for all messages that have it and for those who are not showing it
 		// because they are in a one day together with the previous message if they are top-most visible.
-		if (view->displayDate() || (!item->isEmpty() && itemtop <= _visibleTop)) {
+		const auto visibleTop = _visibleTop + _viewportTopInset;
+		if (view->displayDate() || (!item->isEmpty() && itemtop <= visibleTop)) {
 			if (lowestInOneDayItemBottom < 0) {
 				lowestInOneDayItemBottom = itembottom - view->marginBottom();
 			}
@@ -473,7 +474,7 @@ void ListWidget::enumerateDates(Method method) {
 				itemtop);
 
 			// Attach date to the top of the visible area with the same margin as it has in service message.
-			auto dateTop = std::max(itemtop - collapsed, _visibleTop)
+			auto dateTop = std::max(itemtop - collapsed, visibleTop)
 				+ st::msgServiceMargin.top();
 
 			// Do not let the date go below the single-day messages pack bottom line.
@@ -527,14 +528,15 @@ void ListWidget::enumerateForumThreadBars(Method method) {
 
 		// Call method on a bar for all messages that have it and for those who are not showing it
 		// because they are in a one day together with the previous message if they are top-most visible.
-		if (view->displayForumThreadBar() || (!item->isEmpty() && itemtop <= _visibleTop)) {
+		const auto visibleTop = _visibleTop + _viewportTopInset;
+		if (view->displayForumThreadBar() || (!item->isEmpty() && itemtop <= visibleTop)) {
 			if (lowestInOneBunchItemBottom < 0) {
 				lowestInOneBunchItemBottom = itembottom - view->marginBottom();
 			}
 			// Attach bar to the top of the visible area with the same margin as it has in service message.
 			int barTop = std::max(
 				itemtop + view->displayedDateHeight(),
-				_visibleTop + skip)
+				visibleTop + skip)
 				+ st::msgServiceMargin.top();
 
 			// Do not let the bar go below the single-bar messages pack bottom line.
@@ -1167,7 +1169,9 @@ std::optional<int> ListWidget::scrollTopForPosition(
 	if (position == Data::UnreadMessagePosition) {
 		if (_bar.element && !_bar.hidden && _bar.focus) {
 			const auto shift = st::lineWidth + st::historyUnreadBarMargin;
-			return itemTop(_bar.element) + shift;
+			return std::max(
+				itemTop(_bar.element) + shift - _viewportTopInset,
+				0);
 		}
 		position = Data::MaxMessagePosition;
 	}
@@ -1214,16 +1218,21 @@ std::optional<int> ListWidget::scrollTopForView(
 	}
 	const auto top = view->y();
 	const auto height = view->height();
-	const auto available = _visibleBottom - _visibleTop;
+	const auto available = _visibleBottom
+		- _visibleTop
+		- _viewportTopInset
+		- _viewportBottomInset;
 	const auto heightLeft = (available - height);
 	if (heightLeft >= 0) {
-		return std::max(top - (heightLeft / 2), 0);
+		return std::max(top - _viewportTopInset - (heightLeft / 2), 0);
 	}
 	const auto highlight = _highlighter.state(view->data());
 	if (const auto range = FindHighlightYRange(view, highlight)) {
-		return AdjustScrollForRange(top, available, range);
+		return std::max(
+			AdjustScrollForRange(top, available, range) - _viewportTopInset,
+			0);
 	}
-	return top;
+	return std::max(top - _viewportTopInset, 0);
 }
 
 void ListWidget::scrollTo(
@@ -2949,6 +2958,17 @@ void ListWidget::updateSize() {
 	resizeToWidth(width(), _minHeight);
 	updateVisibleTopItem();
 	_resizePending = false;
+}
+
+void ListWidget::setViewportInsets(int top, int bottom) {
+	if (_viewportTopInset == top && _viewportBottomInset == bottom) {
+		return;
+	}
+	_viewportTopInset = top;
+	_viewportBottomInset = bottom;
+	if (width() > 0) {
+		resizeToWidth(width(), _minHeight);
+	}
 }
 
 void ListWidget::resizeToWidth(int newWidth, int minHeight) {
@@ -6029,19 +6049,22 @@ AboutView *ListWidget::aboutView() const {
 
 int ListWidget::countBottomPadding() const {
 	const auto about = aboutView();
-	return (about && about->view() && !about->aboveHistory())
-		? std::max(st::historyPaddingBottom, about->height)
-		: st::historyPaddingBottom;
+	return _viewportBottomInset
+		+ ((about && about->view() && !about->aboveHistory())
+			? std::max(st::historyPaddingBottom, about->height)
+			: st::historyPaddingBottom);
 }
 
 int ListWidget::countItemsTop() const {
 	const auto full = _itemsHeight
 		+ collapseGapsTotal()
 		+ countBottomPadding();
-	const auto result = (_minHeight > full) ? (_minHeight - full) : 0;
+	const auto result = std::max(
+		(_minHeight > full) ? (_minHeight - full) : 0,
+		_viewportTopInset);
 	const auto about = aboutView();
 	return (about && about->view() && about->aboveHistory())
-		? std::max(result, about->height)
+		? std::max(result, _viewportTopInset + about->height)
 		: result;
 }
 
@@ -6057,7 +6080,7 @@ void ListWidget::setItemsTop(int top) {
 		if (about->aboveHistory()) {
 			about->top = std::min(
 				_itemsTop - about->height,
-				std::max(0, (_minHeight - about->height) / 2));
+				std::max(_viewportTopInset, (_minHeight - about->height) / 2));
 		} else {
 			about->top = std::max(
 				std::max(0, (_minHeight - about->height) / 2),

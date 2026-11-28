@@ -125,9 +125,7 @@ base::options::toggle OptionUseNewChatView({
 	.id = kOptionUseNewChatView,
 	.name = "New chat view",
 	.description = "Open chats through the new section.",
-	// Gramphite's glass chrome (bars over the chat, transparent compose
-	// area) is built into HistoryWidget, the new section has none of it.
-	.defaultValue = false,
+	.defaultValue = true,
 });
 
 } // namespace

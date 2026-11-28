@@ -122,6 +122,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
+#include "ui/platform/ui_platform_utility.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
@@ -1125,6 +1126,10 @@ ChatWidget::~ChatWidget() {
 }
 
 void ChatWidget::orderWidgets() {
+	if (Ui::Platform::NativeGlassSupported()) {
+		// The chat scrolls beneath the glass bars and compose area.
+		_scroll->lower();
+	}
 	if (_topControls) {
 		_topControls->raise();
 	}
@@ -2770,7 +2775,9 @@ void ChatWidget::sendTextWithTags(
 				&& !_scroll->isHidden()
 				&& _inner->loadedAtBottom()
 				&& _scroll->scrollTop() >= _scroll->scrollTopMax()) {
-				wasScrollBottom = _scroll->y() + _scroll->height();
+				wasScrollBottom = _scroll->y()
+					+ _scroll->height()
+					- _scroll->contentsMargins().bottom();
 			}
 			controller()->sendingAnimation().appendSending(std::move(*from));
 		}
@@ -2795,7 +2802,10 @@ void ChatWidget::sendTextWithTags(
 
 	finishSending(options);
 	if (wasScrollBottom) {
-		const auto lift = _scroll->y() + _scroll->height() - *wasScrollBottom;
+		const auto lift = _scroll->y()
+			+ _scroll->height()
+			- _scroll->contentsMargins().bottom()
+			- *wasScrollBottom;
 		const auto item = session().data().message(_peer, nextLocalMessageId);
 		if (item && lift > 0) {
 			_inner->liftItemReveal(item, lift);
@@ -4581,16 +4591,20 @@ void ChatWidget::recountChatWidth() {
 
 void ChatWidget::updateControlsGeometry() {
 	const auto contentWidth = width();
+	const auto glass = Ui::Platform::NativeGlassSupported();
 
 	const auto wasAtBottom = !_scroll->isHidden()
 		&& (_scroll->scrollTop() >= _scroll->scrollTopMax());
+	const auto topDelta = takeTopDelta() + _scrollTopDelta;
+	// Beneath the glass bars the viewport top stays in place when they
+	// change their height, the content must not be moved to follow it.
 	const auto newScrollDelta = _scroll->isHidden()
 		? std::nullopt
-		: _scroll->scrollTop()
-		? base::make_optional(takeTopDelta() + _scrollTopDelta)
+		: (_scroll->scrollTop() && !glass)
+		? base::make_optional(topDelta)
 		: 0;
 	_topBar->resizeToWidth(contentWidth);
-	_topBarShadow->resize(contentWidth, st::lineWidth);
+	_topBarShadow->resize(glass ? 0 : contentWidth, st::lineWidth);
 	const auto tabsLeftSkip = _subsectionTabs
 		? _subsectionTabs->leftSkip()
 		: 0;
@@ -4653,7 +4667,34 @@ void ChatWidget::updateControlsGeometry() {
 	}
 	bottom -= tabsBottomSkip;
 
-	const auto scrollHeight = bottom - top;
+	// With glass the viewport extends beneath the top bars and the compose
+	// area, the list keeps its content out of there by the insets.
+	const auto keyboardShown = _kbScroll
+		&& _kbShown
+		&& keyboardRowsVisible()
+		&& _keyboard;
+	const auto extendBottom = glass
+		&& !isChoosingTheme()
+		&& !keyboardShown
+		&& !_suggestOptions
+		&& !tabsBottomSkip;
+	const auto viewportTop = glass ? 0 : top;
+	const auto viewportBottom = extendBottom
+		? (composeTop
+			+ (bottomHeight ? 0 : _composeControls->heightCurrent()))
+		: bottom;
+	const auto topInset = top - viewportTop;
+	const auto bottomInset = viewportBottom - bottom;
+	if (glass) {
+		_skipScrollEvent = true;
+		_scroll->setContentsMargins(0, topInset, 0, bottomInset);
+		_scroll->setBarTopInset(topInset);
+		_scroll->setBarBottomInset(bottomInset);
+		_inner->setViewportInsets(topInset, bottomInset);
+		_skipScrollEvent = false;
+	}
+
+	const auto scrollHeight = viewportBottom - viewportTop;
 	const auto scrollSize = QSize(innerWidth, scrollHeight);
 	if (_scroll->size() != scrollSize) {
 		_skipScrollEvent = true;
@@ -4661,7 +4702,7 @@ void ChatWidget::updateControlsGeometry() {
 		_inner->resizeToWidth(scrollSize.width(), _scroll->height());
 		_skipScrollEvent = false;
 	}
-	_scroll->move(tabsLeftSkip, top);
+	_scroll->move(tabsLeftSkip, viewportTop);
 	if (!_scroll->isHidden()) {
 		if (wasAtBottom) {
 			_scroll->scrollToY(_scroll->scrollTopMax());
@@ -4679,9 +4720,11 @@ void ChatWidget::updateControlsGeometry() {
 		updateInnerVisibleArea();
 	}
 	_composeControls->move(0, composeTop);
-	_composeControls->setAutocompleteBoundingRect(_scroll->geometry());
+	const auto visibleScroll = _scroll->geometry().marginsRemoved(
+		_scroll->contentsMargins());
+	_composeControls->setAutocompleteBoundingRect(visibleScroll);
 	if (_supportAutocomplete) {
-		_supportAutocomplete->setBoundings(_scroll->geometry());
+		_supportAutocomplete->setBoundings(visibleScroll);
 	}
 	_composeControlsTop = composeTop;
 
@@ -4702,7 +4745,9 @@ void ChatWidget::updateSubsectionTabsGeometry() {
 		return;
 	}
 	const auto subsectionTabsTop = _topBar->bottomNoMargins();
-	const auto scrollBottom = _scroll->y() + _scroll->height();
+	const auto scrollBottom = _scroll->y()
+		+ _scroll->height()
+		- _scroll->contentsMargins().bottom();
 	const auto areaHeight = scrollBottom
 		+ _subsectionTabs->bottomSkip()
 		- subsectionTabsTop;
@@ -4722,7 +4767,10 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 		return;
 	}
 
-	const auto aboveHeight = _topBar->height();
+	// The glass top bar shows the chat background through it.
+	const auto aboveHeight = Ui::Platform::NativeGlassSupported()
+		? 0
+		: _topBar->height();
 	const auto bg = e->rect().intersected(
 		QRect(0, aboveHeight, width(), height() - aboveHeight));
 	SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
@@ -4823,7 +4871,8 @@ void ChatWidget::updatePinnedVisibility() {
 		? Data::MinMessagePosition
 		: rootItem()->position());
 	const auto visible = !view
-		|| (view->y() + view->height() <= _scroll->scrollTop());
+		|| (view->y() + view->height()
+			<= _scroll->scrollTop() + _scroll->contentsMargins().top());
 	setPinnedVisibility(visible || (_topic && !view->data()->isPinned()));
 }
 
@@ -4897,7 +4946,8 @@ bool ChatWidget::floatPlayerHandleWheelEvent(QEvent *e) {
 }
 
 QRect ChatWidget::floatPlayerAvailableRect() {
-	return mapToGlobal(_scroll->geometry());
+	return mapToGlobal(_scroll->geometry().marginsRemoved(
+		_scroll->contentsMargins()));
 }
 
 Context ChatWidget::listContext() {

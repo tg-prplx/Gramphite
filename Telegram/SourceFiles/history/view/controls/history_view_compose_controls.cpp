@@ -117,6 +117,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/emoji_button.h"
 #include "ui/controls/send_as_button.h"
 #include "ui/controls/send_button.h"
+#include "ui/platform/ui_platform_utility.h"
 #include "ui/controls/silent_toggle.h"
 #include "ui/effects/reaction_fly_animation.h"
 #include "ui/effects/spoiler_mess.h"
@@ -144,8 +145,26 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_iv.h"
 #include "styles/style_layers.h"
 
+#include <QtCore/QPointer>
+
 namespace HistoryView {
 namespace {
+
+// Popups above the compose area must cut through the native glass chrome,
+// which is otherwise composited above all Qt content of the window.
+void MarkChromeOccluder(
+		QWidget *widget,
+		QMargins margins = QMargins(),
+		int radius = 0) {
+	if (!widget) {
+		return;
+	}
+	widget->setProperty("_td_chromeOccluder", true);
+	widget->setProperty(
+		"_td_chromeOccluderMargins",
+		QVariant::fromValue(margins));
+	widget->setProperty("_td_chromeOccluderRadius", radius);
+}
 
 constexpr auto kSaveDraftTimeout = crl::time(1000);
 constexpr auto kSaveDraftAnywayTimeout = 5 * crl::time(1000);
@@ -398,7 +417,9 @@ void FieldHeader::init() {
 	) | rpl::on_next([=] {
 		Painter p(this);
 		p.setInactive(_show->paused(Window::GifPauseReason::Any));
-		p.fillRect(rect(), st::historyComposeAreaBg);
+		if (!Ui::Platform::HasNativeGlass(this)) {
+			p.fillRect(rect(), st::historyComposeAreaBg);
+		}
 
 		const auto position = st::historyReplyIconPosition;
 		if (_suggestOptions) {
@@ -1303,6 +1324,9 @@ ComposeControls::ComposeControls(
 	if (_st.radius > 0) {
 		_backgroundRect.emplace(_st.radius, _st.bg);
 	}
+	_nativeGlass = Ui::Platform::NativeGlassSupported()
+		&& _regularWindow
+		&& !_backgroundRect;
 	rpl::combine(
 		replyingToMessageValue(),
 		replyingToMessageExternalValue()
@@ -2887,6 +2911,7 @@ void ComposeControls::init() {
 	initVoiceRecordBar();
 	initKeyHandler();
 	initEditStarsButton();
+	initNativeGlass();
 	_minStarsCount.changes() | rpl::on_next([=] {
 		initEditStarsButton();
 		updateControlsGeometry(_wrap->size());
@@ -3381,6 +3406,12 @@ void ComposeControls::initFieldAutocomplete() {
 			})
 			: nullptr),
 	});
+	if (_autocomplete) {
+		MarkChromeOccluder(_autocomplete.get());
+		if (_nativeGlass) {
+			Ui::Platform::InitNativeGlassWithinWindow(_autocomplete.get());
+		}
+	}
 	const auto allow = [=](not_null<DocumentData*> emoji) {
 		return Data::AllowEmojiWithoutPremium(_history->peer, emoji);
 	};
@@ -5193,10 +5224,12 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 		_fieldDisabled->moveToLeft(left, fieldTop);
 	}
 
-	_header->resizeToWidth(size.width());
-	_header->moveToLeft(
-		0,
-		fieldTop - _st.padding.top() - _header->height());
+	if (!_nativeGlassInited) {
+		_header->resizeToWidth(size.width());
+		_header->moveToLeft(
+			0,
+			fieldTop - _st.padding.top() - _header->height());
+	}
 
 	auto right = 0;
 	if (_starsReaction) {
@@ -5273,6 +5306,117 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 	_voiceRecordBar->moveToLeft(
 		0,
 		size.height() - _voiceRecordBar->height());
+	if (_nativeGlassInited) {
+		// The reply bar floats as a capsule aligned with the ones below,
+		// placed once the attach and send buttons have their places.
+		const auto bar = nativeGlassBarRect(0, 0);
+		_header->resizeToWidth(bar.width());
+		_header->moveToLeft(
+			bar.x(),
+			fieldTop - _st.padding.top() - _header->height());
+	}
+	updateNativeGlass();
+}
+
+void ComposeControls::initNativeGlass() {
+	if (!_nativeGlass) {
+		return;
+	}
+	_nativeGlassInited = true;
+	_wrap->setAttribute(Qt::WA_NoSystemBackground);
+	// The capsules are native glass, Ui::PaintFloatingCapsule skips them.
+	_wrap->setProperty("_td_systemComposeGlass", true);
+
+	// Native glass is composited above all Qt content of the window, so
+	// every control lying on a capsule is captured above the glass too.
+	const auto capture = [](QObject *object) {
+		const auto widget = qobject_cast<QWidget*>(object);
+		if (widget
+			&& !widget->isWindow()
+			&& !widget->property("_td_glassBackdrop").isValid()) {
+			Ui::Platform::InitNativeGlassWithinWindow(widget);
+		}
+	};
+	for (const auto child : _wrap->children()) {
+		capture(child);
+	}
+	base::install_event_filter(_wrap.get(), [=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::ChildPolished) {
+			const auto child = static_cast<QChildEvent*>(e.get())->child();
+			crl::on_main(_wrap.get(), [=, weak = QPointer<QObject>(child)] {
+				if (weak && weak->parent() == _wrap.get()) {
+					capture(weak.data());
+					updateNativeGlass();
+				}
+			});
+		}
+		return base::EventFilterResult::Continue;
+	});
+	_header->shownValue(
+	) | rpl::on_next([=] {
+		updateNativeGlass();
+	}, _header->lifetime());
+	updateControlsGeometry(_wrap->size());
+}
+
+QRect ComposeControls::nativeGlassBarRect(int top, int height) const {
+	const auto size = st::historyComposeCircleSize;
+	const auto first = _attachToggle
+		? static_cast<QWidget*>(_attachToggle)
+		: static_cast<QWidget*>(_field.get());
+	const auto left = (first == static_cast<QWidget*>(_field.get()))
+		? Ui::ComposeFieldBackgroundRect(
+			_field.get(),
+			_send.get(),
+			_field->y()).x()
+		: (first->x() + (first->width() - size) / 2);
+	const auto send = _send->geometry();
+	const auto right = send.x() + (send.width() + size) / 2;
+	return QRect(left, top, std::max(right - left, 0), height);
+}
+
+void ComposeControls::updateNativeGlass() {
+	// Before the controls are captured a glass would go to the window
+	// backdrop instead, beneath the chat.
+	if (!_nativeGlassInited) {
+		return;
+	}
+	const auto radius = st::historyComposeFieldBgRadius;
+	if (!_field->isHidden()) {
+		const auto fieldRect = Ui::ComposeFieldBackgroundRect(
+			_field.get(),
+			_send.get(),
+			_field->y());
+		Ui::Platform::SetNativeGlass(
+			_field.get(),
+			fieldRect.translated(-_field->pos()),
+			std::min(radius, fieldRect.height() / 2),
+			st::historyComposeFieldBg->c);
+	}
+	const auto size = st::historyComposeCircleSize;
+	for (const auto button : {
+			static_cast<QWidget*>(_attachToggle),
+			static_cast<QWidget*>(_send.get()) }) {
+		if (!button || button->isHidden()) {
+			continue;
+		}
+		Ui::Platform::SetNativeGlass(
+			button,
+			QRect(
+				(button->width() - size) / 2,
+				(button->height() - size) / 2,
+				size,
+				size),
+			size / 2,
+			st::historyComposeFieldBg->c);
+	}
+	if (!_header->isHidden() && _header->height() > 0) {
+		Ui::Platform::SetNativeGlass(
+			_header.get(),
+			_header->rect(),
+			std::min(radius, _header->height() / 2),
+			st::historyReplyBg->c);
+	}
 }
 
 void ComposeControls::updateControlsVisibility() {
@@ -5907,6 +6051,10 @@ void ComposeControls::setTabbedPanel(
 		std::unique_ptr<ChatHelpers::TabbedPanel> panel) {
 	_tabbedPanel = std::move(panel);
 	if (const auto raw = _tabbedPanel.get()) {
+		MarkChromeOccluder(raw, st::emojiPanMargins, st::emojiPanRadius);
+		if (_nativeGlass && !raw->property("_td_glassBackdrop").isValid()) {
+			Ui::Platform::InitNativeGlassWithinWindow(raw);
+		}
 		_tabbedSelectorToggle->installEventFilter(raw);
 		_tabbedSelectorToggle->setColorOverrides(nullptr, nullptr, nullptr);
 	} else {
@@ -6594,6 +6742,14 @@ void ComposeControls::applyInlineBotQuery(
 			_inlineResults = std::make_unique<InlineBots::Layout::Widget>(
 				_panelsParent,
 				_regularWindow);
+			MarkChromeOccluder(
+				_inlineResults.get(),
+				st::emojiPanMargins,
+				st::emojiPanRadius);
+			if (_nativeGlass) {
+				Ui::Platform::InitNativeGlassWithinWindow(
+					_inlineResults.get());
+			}
 			_inlineResults->setResultSelectedCallback([=](
 					InlineBots::ResultSelected result) {
 				if (result.open) {

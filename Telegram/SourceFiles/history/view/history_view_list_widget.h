@@ -359,6 +359,10 @@ public:
 	void restoreScrollPosition();
 
 	void resizeToWidth(int newWidth, int minHeight);
+
+	// Parts of the viewport covered by glass bars: content can scroll
+	// beneath them, but scrolling to a message keeps it out of there.
+	void setViewportInsets(int top, int bottom);
 	void shiftScrollBaseline(int delta);
 	void liftItemReveal(not_null<HistoryItem*> item, int lift);
 
@@ -1044,6 +1048,8 @@ private:
 	bool _readMetricsStale = false;
 
 	int _minHeight = 0;
+	int _viewportTopInset = 0;
+	int _viewportBottomInset = 0;
 	int _visibleTop = 0;
 	int _visibleBottom = 0;
 	Element *_visibleTopItem = nullptr;

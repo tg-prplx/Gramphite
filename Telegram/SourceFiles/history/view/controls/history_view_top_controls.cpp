@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/pinned_bar.h"
 #include "ui/chat/requests_bar.h"
 #include "ui/chat/sponsored_message_bar.h"
+#include "ui/platform/ui_platform_utility.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/popup_menu.h"
@@ -99,6 +100,20 @@ TopControls::TopControls(
 , _topBars(std::make_unique<Ui::RpWidget>(_wrap.get())) {
 	_topBars->show();
 	_wrap->show();
+	if (Ui::Platform::NativeGlassSupported()) {
+		// The bars float above the chat, which scrolls beneath them.
+		_wrap->setAttribute(Qt::WA_NoSystemBackground);
+		_topBars->setAttribute(Qt::WA_NoSystemBackground);
+		Ui::Platform::InitNativeGlassWithinWindow(_wrap.get());
+		_wrap->paintRequest(
+		) | rpl::on_next([=] {
+			Ui::Platform::SetNativeGlass(
+				_wrap.get(),
+				_wrap->rect(),
+				0,
+				st::topBarBg->c);
+		}, _wrap->lifetime());
+	}
 	setupTranslateBar();
 	rebuildModeSensitiveBars();
 	_history->owner().itemRemoved(
