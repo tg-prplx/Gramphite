@@ -1,0 +1,173 @@
+name: Gramphite macOS Release.
+
+# Builds a Release Telegram.app for Gramphite and uploads it as an artifact.
+# Libraries take hours to build from scratch, so they live in their own job
+# and are cached even when that job runs out of time: re-run the workflow and
+# prepare.py resumes from the libraries already built.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - gramphite
+      - 'update-*'
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'changelog.txt'
+      - 'snap/**'
+      - 'Telegram/build/docker/**'
+      - 'Telegram/Resources/uwp/**'
+      - 'Telegram/Resources/winrc/**'
+      - 'Telegram/SourceFiles/platform/win/**'
+      - 'Telegram/SourceFiles/platform/linux/**'
+
+concurrency:
+  group: gramphite-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+
+jobs:
+
+  libraries:
+    name: Libraries
+    runs-on: macos-26
+    timeout-minutes: 350
+    outputs:
+      cache-key: ${{ steps.key.outputs.key }}
+
+    steps:
+      - name: Get repository name.
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          path: ${{ env.REPO_NAME }}
+
+      - name: First set up.
+        run: |
+          sudo chown -R `whoami`:admin /usr/local/share
+          brew update
+          brew install automake libtool meson nasm ninja pkg-config || true
+          sudo mdutil -a -i off || true
+          XCODE=$(ls -d /Applications/Xcode_2*.app | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+          sudo sed -i '' '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/ -g//' /opt/homebrew/share/cmake/Modules/Compiler/GNU.cmake || true
+
+      - name: Cache key.
+        id: key
+        run: |
+          XCODE=$(xcodebuild -version | head -1 | tr ' ' '-')
+          HASH=${{ hashFiles(format('{0}/{1}', env.REPO_NAME, env.PREPARE_PATH)) }}
+          echo "key=gramphite-mac-release-$XCODE-$HASH" >> $GITHUB_OUTPUT
+          echo "prefix=gramphite-mac-release-$XCODE-" >> $GITHUB_OUTPUT
+
+      - name: Restore libraries.
+        id: restore
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: ${{ steps.key.outputs.key }}
+          restore-keys: ${{ steps.key.outputs.prefix }}
+
+      - name: Libraries.
+        id: prepare
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          # Stop before the job limit so the partial result is still cached.
+          set +e
+          timeout 315m ./$REPO_NAME/Telegram/build/prepare/mac.sh silent
+          CODE=$?
+          set -e
+          if [ $CODE -eq 0 ]; then
+            echo "complete=true" >> $GITHUB_OUTPUT
+          else
+            echo "::warning::Libraries are not finished (exit $CODE). Re-run the workflow to continue."
+            echo "complete=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Free up some disk space.
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
+
+      - name: Save libraries.
+        if: always() && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: ${{ steps.prepare.outputs.complete == 'true' && steps.key.outputs.key || format('{0}partial-{1}-{2}', steps.key.outputs.prefix, github.run_id, github.run_attempt) }}
+
+      - name: Fail when libraries are incomplete.
+        if: steps.prepare.outputs.complete == 'false'
+        run: exit 1
+
+  build:
+    name: Telegram
+    needs: libraries
+    runs-on: macos-26
+    timeout-minutes: 350
+
+    steps:
+      - name: Get repository name.
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          path: ${{ env.REPO_NAME }}
+
+      - name: First set up.
+        run: |
+          brew install ninja || true
+          sudo mdutil -a -i off || true
+          XCODE=$(ls -d /Applications/Xcode_2*.app | sort -V | tail -1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Restore libraries.
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Libraries
+            ThirdParty
+          key: ${{ needs.libraries.outputs.cache-key }}
+          fail-on-cache-miss: true
+
+      - name: Telegram Desktop build.
+        run: |
+          cd $REPO_NAME/Telegram
+          ./configure.sh \
+            -D CMAKE_CONFIGURATION_TYPES=Release \
+            -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -D TDESKTOP_API_TEST=ON \
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON \
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          cmake --build ../out --config Release --parallel
+
+      - name: Pack.
+        run: |
+          cd $REPO_NAME/out/Release
+          codesign --force --deep --sign - Telegram.app
+          VERSION=$(defaults read "$PWD/Telegram.app/Contents/Info.plist" CFBundleShortVersionString)
+          echo "ARTIFACT_NAME=Gramphite-$VERSION-macos-${GITHUB_SHA::7}" >> $GITHUB_ENV
+          ditto -c -k --sequesterRsrc --keepParent Telegram.app Gramphite.zip
+
+      - name: Upload artifact.
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.REPO_NAME }}/out/Release/Gramphite.zip
+          retention-days: 7
+          compression-level: 0
