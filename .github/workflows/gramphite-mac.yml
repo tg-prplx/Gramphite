@@ -42,7 +42,7 @@ jobs:
         run: |
           sudo chown -R `whoami`:admin /usr/local/share
           brew update
-          brew install automake libtool meson nasm ninja pkg-config || true
+          brew install automake coreutils libtool meson nasm ninja pkg-config || true
           sudo mdutil -a -i off || true
           XCODE=$(ls -d /Applications/Xcode_2*.app | sort -V | tail -1)
           echo "Using $XCODE"
@@ -74,7 +74,8 @@ jobs:
         run: |
           # Stop before the job limit so the partial result is still cached.
           set +e
-          timeout 315m ./$REPO_NAME/Telegram/build/prepare/mac.sh silent
+          gtimeout --kill-after=2m 315m \
+            ./$REPO_NAME/Telegram/build/prepare/mac.sh silent
           CODE=$?
           set -e
           if [ $CODE -eq 0 ]; then
@@ -85,7 +86,9 @@ jobs:
           fi
 
       - name: Free up some disk space.
-        if: steps.restore.outputs.cache-hit != 'true'
+        # Only once everything is built: a half-built library must keep its
+        # sources so that the next run can finish it.
+        if: steps.prepare.outputs.complete == 'true'
         run: find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
 
       - name: Save libraries.
