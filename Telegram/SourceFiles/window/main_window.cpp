@@ -36,7 +36,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/title_sub_widget.h"
 #include "ui/controls/window_outdated_bar.h"
 #include "ui/controls/window_screen_reader_bar.h"
-#include "ui/platform/ui_platform_utility.h"
 #include "ui/platform/ui_platform_window.h"
 #include "ui/platform/ui_platform_window_title.h"
 #include "ui/toast/toast.h"
@@ -60,7 +59,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #endif // Q_OS_MACOS
 
 #include <QtCore/QMimeData>
-#include <QtCore/QTimer>
 #include <QtGui/QWindow>
 #include <QtGui/QScreen>
 #include <QtGui/QDrag>
@@ -740,19 +738,6 @@ void MainWindow::setupMacTitle() {
 	}
 	setTitleStyle(st::macWindowTitle);
 	updateTitleInset();
-
-	// GRAMPHITE_GLASS_DUMP=<file> rewrites the glass diagnostics there
-	// every few seconds, see Ui::Platform::DumpNativeGlassDiagnostics.
-	if (const auto path = qEnvironmentVariable("GRAMPHITE_GLASS_DUMP")
-		; !path.isEmpty()) {
-		const auto timer = new QTimer(this);
-		connect(timer, &QTimer::timeout, this, [=] {
-			if (isVisible()) {
-				Ui::Platform::DumpNativeGlassDiagnostics(this, path);
-			}
-		});
-		timer->start(5000);
-	}
 	setBodyTitleArea([=](QPoint point) {
 		using Flag = Ui::WindowTitleHitTestFlag;
 		const auto height = _titleInset.current();
