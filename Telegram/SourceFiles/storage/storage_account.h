@@ -110,6 +110,7 @@ public:
 	void setLocalFeaturesUser(uint64 userId);
 	[[nodiscard]] QByteArray readLocalFeatureFile(const QString &key) const;
 	void writeLocalFeatureFile(const QString &key, const QByteArray &data, bool media = false);
+	void copyLocalFeatureFile(const QString &key, const QString &source);
 	void removeLocalFeatureFile(const QString &key);
 	void writeLocalFeatureJournal(QJsonObject state);
 	[[nodiscard]] QString localFeaturesArchivePath() const;

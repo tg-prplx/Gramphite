@@ -1313,6 +1313,27 @@ void Account::writeLocalFeatureFile(const QString &key, const QByteArray &bytes,
 	});
 }
 
+void Account::copyLocalFeatureFile(const QString &key, const QString &source) {
+	if (!_localKey) { return; }
+	// The file is read here, not on the main thread.
+	_localFeaturesQueue->async([name = u"localfeatures_"_q + key, path = LocalFeaturesPath(_localFeaturesUser, _basePath),
+			localKey = _localKey, source] {
+		auto file = QFile(source);
+		if (!file.open(QIODevice::ReadOnly)) {
+			return;
+		}
+		const auto bytes = file.readAll();
+		if (bytes.isEmpty()) {
+			return;
+		}
+		QDir().mkpath(path);
+		FileWriteDescriptor descriptor(name, path);
+		EncryptedDescriptor data(Serialize::bytearraySize(bytes));
+		data.stream << bytes;
+		descriptor.writeEncrypted(data, localKey);
+	});
+}
+
 void Account::writeLocalFeatureJournal(QJsonObject state) {
 	if (!_localKey) { return; }
 	_localFeaturesQueue->async([path = LocalFeaturesPath(_localFeaturesUser, _basePath), localKey = _localKey, state = std::move(state)] {

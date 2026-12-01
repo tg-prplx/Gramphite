@@ -112,6 +112,8 @@ private:
 	void saveMedia(PhotoData *photo, DocumentData *document, QJsonObject &record);
 	void captureVersionMedia(not_null<HistoryItem*> item, QJsonObject &record);
 	void finishVersionMedia();
+	void scheduleDownloadsCheck();
+	void downloadsFinished();
 	void trim();
 
 	void openArchive();
@@ -180,6 +182,7 @@ private:
 	std::vector<PendingAttachment> _pendingAttachments;
 	base::Timer _flushTimer;
 	base::Timer _onlineTimer;
+	base::Timer _downloadsTimer;
 	rpl::event_stream<> _changes;
 	rpl::event_stream<PeerId> _profileUpdates;
 	rpl::lifetime _lifetime;

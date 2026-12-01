@@ -30,14 +30,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "storage/cache/storage_cache_database.h"
 #include "storage/storage_encryption.h"
-#include "storage/file_download.h"
 #include "base/unixtime.h"
 #include "ui/userpic_view.h"
 #include <QtCore/QBuffer>
-#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
 
 namespace Core {
@@ -53,6 +52,10 @@ constexpr auto kEventLimit = 100;
 constexpr auto kProfileEventLimit = 500;
 constexpr auto kSessionLimit = 2000;
 constexpr auto kMediaLimit = qint64(64 * 1024 * 1024);
+// Larger files are kept for the edit history only once the user loads them.
+constexpr auto kPrefetchDocumentLimit = qint64(1024 * 1024);
+// A playing track finishes download tasks many times a second.
+constexpr auto kDownloadsCheckDelay = crl::time(1000);
 constexpr auto kArchiveLimit = qint64(4096) * 1024 * 1024;
 constexpr auto kRecordsLimit = qint64(256 * 1024 * 1024);
 constexpr auto kFlushDelay = crl::time(30000);
@@ -136,7 +139,8 @@ QJsonArray Records(const QJsonObject &records) {
 LocalFeatures::LocalFeatures(not_null<Main::Session*> session)
 : _session(session)
 , _flushTimer([=] { flush(); })
-, _onlineTimer([=] { checkOnlineExpiry(); }) {
+, _onlineTimer([=] { checkOnlineExpiry(); })
+, _downloadsTimer([=] { downloadsFinished(); }) {
 	_session->local().setLocalFeaturesUser(_session->userId().bare);
 	openArchive();
 	loadArchive();
@@ -151,17 +155,29 @@ LocalFeatures::LocalFeatures(not_null<Main::Session*> session)
 		observePeer(user);
 	});
 	_session->downloaderTaskFinished() | rpl::on_next([=] {
-		finishVersionMedia();
-		captureUserpics();
-		const auto pending = _pendingMedia;
-		for (const auto id : pending) {
-			if (const auto item = _session->data().message(id)) {
-				rememberExpiringMedia(item);
-			} else { _pendingMedia.remove(id); }
-		}
+		scheduleDownloadsCheck();
 	}, _lifetime);
 	captureUserpics();
 	trim();
+}
+
+void LocalFeatures::scheduleDownloadsCheck() {
+	if (!_downloadsTimer.isActive()) {
+		_downloadsTimer.callOnce(kDownloadsCheckDelay);
+	}
+}
+
+void LocalFeatures::downloadsFinished() {
+	finishVersionMedia();
+	captureUserpics();
+	const auto pending = _pendingMedia;
+	for (const auto id : pending) {
+		if (const auto item = _session->data().message(id)) {
+			rememberExpiringMedia(item);
+		} else {
+			_pendingMedia.remove(id);
+		}
+	}
 }
 
 LocalFeatures::~LocalFeatures() {
@@ -256,7 +272,6 @@ void LocalFeatures::rememberMessage(not_null<HistoryItem*> item) {
 	if (entry
 		&& entry->lastHash == LocalMessageIndex::VersionHash(text, mediaId)
 		&& (!wantsFile || entry->lastHasFile)) {
-		finishVersionMedia();
 		return;
 	}
 	auto record = entry ? loadRecord(id) : QJsonObject();
@@ -276,7 +291,9 @@ void LocalFeatures::rememberMessage(not_null<HistoryItem*> item) {
 	if (appended || before != record) {
 		commitRecord(id, record);
 	}
-	finishVersionMedia();
+	if (!_pendingAttachments.empty()) {
+		scheduleDownloadsCheck();
+	}
 }
 
 void LocalFeatures::rememberExpiringMedia(not_null<HistoryItem*> item) {
@@ -310,49 +327,55 @@ void LocalFeatures::saveMedia(not_null<HistoryItem*> item, QJsonObject &record) 
 }
 
 void LocalFeatures::saveMedia(PhotoData *photo, DocumentData *document, QJsonObject &record) {
-	if (record.contains(u"file"_q)) {
+	if (record.contains(u"file"_q) || (!photo && !document)) {
 		return;
 	}
-	auto bytes = QByteArray();
-	auto filename = QString();
-	if (photo) {
-		if (const auto view = photo->activeMediaView()) {
-			bytes = view->imageBytes(Data::PhotoSize::Large);
-			filename = u"photo.jpg"_q;
-		}
-	} else if (document) {
-		if (const auto view = document->activeMediaView()) {
-			bytes = view->bytes();
-		}
-		filename = document->filename();
-		if (filename.isEmpty()) {
-			filename = document->isVoiceMessage() ? u"voice.ogg"_q : u"media.bin"_q;
-		}
-		if (bytes.isEmpty()) {
-			const auto &location = document->location(true);
-			if (location.accessEnable()) {
-				QFile file(location.name());
-				if (file.open(QIODevice::ReadOnly) && file.size() <= kMediaLimit) {
-					bytes = file.readAll();
-				}
-				location.accessDisable();
-			}
-		}
+	// Keyed by the media id, a saved file is found without reading it.
+	const auto key = photo
+		? (u"photo"_q + QString::number(photo->id))
+		: (u"document"_q + QString::number(document->id));
+	auto filename = photo ? u"photo.jpg"_q : document->filename();
+	if (filename.isEmpty()) {
+		filename = document->isVoiceMessage() ? u"voice.ogg"_q : u"media.bin"_q;
 	}
-	if (bytes.isEmpty() || bytes.size() > kMediaLimit) {
-		return;
-	}
-	const auto key = QString::fromLatin1(QCryptographicHash::hash(
-		bytes, QCryptographicHash::Sha256).toHex());
-	if (!_files.contains(key)) {
-		_session->local().writeLocalFeatureFile(key, bytes, true);
+	const auto remember = [&](qint64 size) {
 		_files[key] = QJsonObject{
-			{ u"size"_q, qint64(bytes.size()) }, { u"time"_q, Now() },
+			{ u"size"_q, size }, { u"time"_q, Now() },
 		};
 		filesChanged();
+		record[u"file"] = key;
+		record[u"filename"] = filename;
+	};
+	if (_files.contains(key)) {
+		record[u"file"] = key;
+		record[u"filename"] = filename;
+		return;
 	}
-	record[u"file"] = key;
-	record[u"filename"] = filename;
+	const auto photoView = photo ? photo->activeMediaView() : nullptr;
+	const auto documentView = document ? document->activeMediaView() : nullptr;
+	const auto bytes = photoView
+		? photoView->imageBytes(Data::PhotoSize::Large)
+		: documentView
+		? documentView->bytes()
+		: QByteArray();
+	if (!bytes.isEmpty()) {
+		if (bytes.size() <= kMediaLimit) {
+			_session->local().writeLocalFeatureFile(key, bytes, true);
+			remember(bytes.size());
+		}
+		return;
+	} else if (!document) {
+		return;
+	}
+	const auto &location = document->location(true);
+	if (location.isEmpty()) {
+		return;
+	}
+	const auto size = QFileInfo(location.name()).size();
+	if (size > 0 && size <= kMediaLimit) {
+		_session->local().copyLocalFeatureFile(key, location.name());
+		remember(size);
+	}
 }
 
 void LocalFeatures::captureVersionMedia(not_null<HistoryItem*> item, QJsonObject &record) {
@@ -374,7 +397,8 @@ void LocalFeatures::captureVersionMedia(not_null<HistoryItem*> item, QJsonObject
 	const auto document = media->document();
 	if ((!photo && !document) || item->forbidsSaving()
 		|| (photo && photo->imageByteSize(Data::PhotoSize::Large) > kMediaLimit)
-		|| (document && (document->size <= 0 || document->size > kMediaLimit))) {
+		|| (document && (document->size <= 0
+			|| document->size > kPrefetchDocumentLimit))) {
 		return;
 	}
 	const auto id = item->fullId();
@@ -396,7 +420,7 @@ void LocalFeatures::captureVersionMedia(not_null<HistoryItem*> item, QJsonObject
 	_pendingAttachments.push_back(std::move(pending));
 	if (photo) {
 		photo->load(Data::PhotoSize::Large, id);
-	} else if (document->size <= Storage::kMaxFileInMemory) {
+	} else {
 		document->save(id, QString());
 	}
 }
@@ -782,12 +806,12 @@ void LocalFeatures::captureUserpics() {
 		if (avatars.contains(photo)) { continue; }
 		const auto view = peer->activeUserpicView();
 		if (!view.cloud || view.cloud->isNull()) { continue; }
-		auto bytes = QByteArray();
-		QBuffer buffer(&bytes);
-		buffer.open(QIODevice::WriteOnly);
-		view.cloud->save(&buffer, "PNG");
-		const auto key = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+		const auto key = u"userpic"_q + photo;
 		if (!_files.contains(key)) {
+			auto bytes = QByteArray();
+			QBuffer buffer(&bytes);
+			buffer.open(QIODevice::WriteOnly);
+			view.cloud->save(&buffer, "PNG");
 			_session->local().writeLocalFeatureFile(key, bytes, true);
 			_files[key] = QJsonObject{ { u"size"_q, qint64(bytes.size()) }, { u"time"_q, Now() } };
 			filesChanged();
