@@ -54,6 +54,7 @@ constexpr auto kSessionLimit = 2000;
 constexpr auto kMediaLimit = qint64(64 * 1024 * 1024);
 // Larger files are kept for the edit history only once the user loads them.
 constexpr auto kPrefetchDocumentLimit = qint64(1024 * 1024);
+constexpr auto kPendingAttachmentsLimit = 128;
 // A playing track finishes download tasks many times a second.
 constexpr auto kDownloadsCheckDelay = crl::time(1000);
 constexpr auto kArchiveLimit = qint64(4096) * 1024 * 1024;
@@ -408,19 +409,18 @@ void LocalFeatures::captureVersionMedia(not_null<HistoryItem*> item, QJsonObject
 			return;
 		}
 	}
-	if (_pendingAttachments.size() >= 128) {
-		return;
+	if (_pendingAttachments.size() >= kPendingAttachmentsLimit) {
+		_pendingAttachments.erase(begin(_pendingAttachments));
 	}
-	auto pending = PendingAttachment{ .id = id, .media = mediaId };
-	if (photo) {
-		pending.photo = photo->createMediaView();
-	} else {
-		pending.document = document->createMediaView();
-	}
+	// No photo media view here, it would keep the decoded image alive.
+	auto pending = PendingAttachment{
+		.id = id,
+		.media = mediaId,
+		.photo = photo,
+		.document = photo ? nullptr : document->createMediaView(),
+	};
 	_pendingAttachments.push_back(std::move(pending));
-	if (photo) {
-		photo->load(Data::PhotoSize::Large, id);
-	} else {
+	if (!photo) {
 		document->save(id, QString());
 	}
 }
@@ -432,7 +432,7 @@ void LocalFeatures::finishVersionMedia() {
 			continue;
 		}
 		auto attachment = QJsonObject();
-		saveMedia(i->photo ? i->photo->owner().get() : nullptr,
+		saveMedia(i->photo,
 			i->document ? i->document->owner().get() : nullptr, attachment);
 		if (!attachment.contains(u"file"_q)) {
 			++i;

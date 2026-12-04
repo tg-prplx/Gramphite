@@ -120,6 +120,7 @@ constexpr auto kPreloadIfLessThanScreens = 2;
 constexpr auto kPreloadedScreensCountFull
 	= kPreloadedScreensCount + 1 + kPreloadedScreensCount;
 constexpr auto kClearUserpicsAfter = 50;
+constexpr auto kUnloadHeavyPartsPages = 2;
 constexpr auto kScrollDateHideOnDayCrossingTimeout = crl::time(3000);
 constexpr auto kSendingLandingArmTimeout = crl::time(1000);
 constexpr auto kSendingLandingSettleTimeout = crl::time(600);
@@ -1746,6 +1747,13 @@ void ListWidget::visibleTopBottomUpdated(
 		checkUnreadBarCreation();
 	}
 	updateVisibleTopItem();
+
+	// Decoded photos and animations of messages far off screen are freed.
+	const auto pages = kUnloadHeavyPartsPages * (_visibleBottom - _visibleTop);
+	session().data().unloadHeavyViewParts(
+		this,
+		_visibleTop - pages,
+		_visibleBottom + pages);
 	if (scrolledUp) {
 		_scrollDateAfterDayCrossing = false;
 		_scrollDateCheck.call();

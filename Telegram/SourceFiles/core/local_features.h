@@ -25,7 +25,6 @@ class PhotoData;
 class DocumentData;
 
 namespace Data {
-class PhotoMedia;
 class DocumentMedia;
 } // namespace Data
 
@@ -176,7 +175,7 @@ private:
 	struct PendingAttachment {
 		FullMsgId id;
 		QString media;
-		std::shared_ptr<Data::PhotoMedia> photo;
+		PhotoData *photo = nullptr;
 		std::shared_ptr<Data::DocumentMedia> document;
 	};
 	std::vector<PendingAttachment> _pendingAttachments;
